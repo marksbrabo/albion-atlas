@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { WorldMap, Marker, Category, Cluster } from "@/lib/types";
-import { ZONE_FILL } from "@/lib/map-data";
+import { BIOME_COLOR, ZONE_BORDER, ZONE_FILL } from "@/lib/map-data";
 
 type Props = {
   worldMap: WorldMap;
@@ -13,8 +13,12 @@ type Props = {
 };
 
 const PADDING = 30;
-const MIN_SCALE = 0.5;
-const MAX_SCALE = 8;
+const MIN_SCALE = 0.4;
+const MAX_SCALE = 12;
+
+// tamanho do "tile" de cada cluster em unidades do mapa-mundo
+const TILE_SIZE = 14;
+const CITY_TILE_SIZE = 20;
 
 export default function MapCanvas({
   worldMap,
@@ -29,12 +33,16 @@ export default function MapCanvas({
   const [tx, setTx] = useState(0);
   const [ty, setTy] = useState(0);
   const [size, setSize] = useState({ w: 800, h: 600 });
-  const dragging = useRef<{ x: number; y: number; tx: number; ty: number } | null>(
-    null
-  );
+  const dragging = useRef<{
+    x: number;
+    y: number;
+    tx: number;
+    ty: number;
+    moved: boolean;
+  } | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
 
-  // viewBox baseado nos bounds (com padding)
+  // viewBox baseado nos bounds com padding
   const view = useMemo(() => {
     const { minX, maxX, minY, maxY } = worldMap.bounds;
     return {
@@ -71,105 +79,149 @@ export default function MapCanvas({
     setTy((size.h - view.h * s) / 2 - view.y * s);
   }, [size.w, size.h, view.w, view.h, view.x, view.y]);
 
-  function handleWheel(e: React.WheelEvent) {
-    e.preventDefault();
-    const rect = svgRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const cx = e.clientX - rect.left;
-    const cy = e.clientY - rect.top;
-    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    const next = Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale * factor));
-    const ratio = next / scale;
-    setTx(cx - (cx - tx) * ratio);
-    setTy(cy - (cy - ty) * ratio);
-    setScale(next);
-  }
+  // Wheel listener NÃO-PASSIVO para conseguir preventDefault e impedir scroll da página
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    function onWheel(e: WheelEvent) {
+      e.preventDefault();
+      const rect = el!.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      setScale((prev) => {
+        const next = Math.min(MAX_SCALE, Math.max(MIN_SCALE, prev * factor));
+        const ratio = next / prev;
+        setTx((tx) => cx - (cx - tx) * ratio);
+        setTy((ty) => cy - (cy - ty) * ratio);
+        return next;
+      });
+    }
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   function handleMouseDown(e: React.MouseEvent) {
     if (e.button !== 0) return;
-    dragging.current = { x: e.clientX, y: e.clientY, tx, ty };
+    dragging.current = {
+      x: e.clientX,
+      y: e.clientY,
+      tx,
+      ty,
+      moved: false,
+    };
   }
 
   function handleMouseMove(e: React.MouseEvent) {
     if (!dragging.current) return;
-    setTx(dragging.current.tx + (e.clientX - dragging.current.x));
-    setTy(dragging.current.ty + (e.clientY - dragging.current.y));
+    const dx = e.clientX - dragging.current.x;
+    const dy = e.clientY - dragging.current.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) dragging.current.moved = true;
+    setTx(dragging.current.tx + dx);
+    setTy(dragging.current.ty + dy);
   }
 
   function handleMouseUp() {
     dragging.current = null;
   }
 
-  // Tamanho de cluster: cidade > yellow > red etc
-  function clusterRadius(c: Cluster) {
-    if (c.zone === "city" || c.zone === "caerleon") return 9;
-    if (c.zone === "starter") return 6.5;
-    return 5;
+  function tileSize(c: Cluster) {
+    return c.isCity ? CITY_TILE_SIZE : TILE_SIZE;
   }
 
-  function clusterFill(c: Cluster) {
-    return ZONE_FILL[c.zone] ?? "#52525b";
+  function tileFill(c: Cluster) {
+    if (c.zone === "caerleon") return "#3a1f4a";
+    if (c.isCity) return "#3a2a14";
+    return BIOME_COLOR[c.biome ?? ""] ?? "#2a2a2a";
   }
 
-  function clusterStroke(c: Cluster) {
+  function tileStroke(c: Cluster) {
     if (selectedClusterId === c.id) return "#fbbf24";
-    if (hovered === c.id) return "#f4f4f5";
-    return "#18181b";
+    if (hovered === c.id) return "#fafafa";
+    return ZONE_BORDER[c.zone] ?? "#52525b";
   }
+
+  function tileStrokeWidth(c: Cluster) {
+    if (selectedClusterId === c.id) return 1.4;
+    if (hovered === c.id) return 1.2;
+    return c.isCity ? 1.0 : 0.8;
+  }
+
+  // só mostra texto quando o tile renderizado tem tamanho >~ 14px na tela
+  const showLabels = scale * TILE_SIZE > 18;
+  const showAllLabels = scale * TILE_SIZE > 32;
 
   return (
     <div
       ref={containerRef}
-      className="absolute inset-0 select-none"
+      className="absolute inset-0 select-none overflow-hidden"
       onMouseLeave={handleMouseUp}
     >
       <svg
         ref={svgRef}
         className="h-full w-full cursor-grab active:cursor-grabbing"
-        onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onClick={(e) => {
-          // click no fundo deseleciona
+          if (dragging.current?.moved) return;
           if (e.target === svgRef.current) onSelectCluster(null);
         }}
       >
         <defs>
+          {/* Fundo tipo "oceano/pergaminho" com ruído sutil */}
+          <radialGradient id="bg-gradient" cx="50%" cy="50%" r="80%">
+            <stop offset="0%" stopColor="#1a1d24" />
+            <stop offset="100%" stopColor="#0b0d12" />
+          </radialGradient>
           <pattern
-            id="bg-grid"
-            width="20"
-            height="20"
+            id="bg-noise"
+            width="6"
+            height="6"
             patternUnits="userSpaceOnUse"
           >
-            <rect width="20" height="20" fill="#0c0c0e" />
-            <circle cx="10" cy="10" r="0.6" fill="#1f1f23" />
+            <rect width="6" height="6" fill="url(#bg-gradient)" />
+            <circle cx="1" cy="1" r="0.4" fill="#ffffff08" />
+            <circle cx="4" cy="3" r="0.3" fill="#ffffff05" />
           </pattern>
+          {/* Sombra suave dos tiles */}
+          <filter id="tile-shadow" x="-20%" y="-20%" width="140%" height="140%">
+            <feDropShadow
+              dx="0"
+              dy="0.4"
+              stdDeviation="0.6"
+              floodColor="#000"
+              floodOpacity="0.5"
+            />
+          </filter>
         </defs>
-        <rect width="100%" height="100%" fill="url(#bg-grid)" />
+
+        <rect width="100%" height="100%" fill="url(#bg-noise)" />
+
         <g transform={`translate(${tx} ${ty}) scale(${scale})`}>
-          {/* Edges */}
-          <g stroke="#3f3f46" strokeWidth={0.6} strokeLinecap="round">
+          {/* Edges (estradas) */}
+          <g
+            stroke="#52525b"
+            strokeWidth={1.2}
+            strokeLinecap="round"
+            opacity={0.55}
+          >
             {worldMap.edges.map((e, i) => {
               const a = worldMap.clusters.find((c) => c.id === e.from);
               const b = worldMap.clusters.find((c) => c.id === e.to);
               if (!a || !b) return null;
-              return (
-                <line
-                  key={i}
-                  x1={a.x}
-                  y1={a.y}
-                  x2={b.x}
-                  y2={b.y}
-                />
-              );
+              return <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} />;
             })}
           </g>
 
-          {/* Clusters */}
+          {/* Clusters - tiles */}
           {worldMap.clusters.map((c) => {
-            const r = clusterRadius(c);
+            const s = tileSize(c);
+            const half = s / 2;
             const markers = markersByCluster.get(c.id) ?? [];
+            const isSel = selectedClusterId === c.id;
+            const isHov = hovered === c.id;
+
             return (
               <g
                 key={c.id}
@@ -178,57 +230,86 @@ export default function MapCanvas({
                 onMouseLeave={() => setHovered(null)}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (dragging.current?.moved) return;
                   onSelectCluster(c.id);
                 }}
                 style={{ cursor: "pointer" }}
               >
-                <circle
-                  r={r}
-                  fill={clusterFill(c)}
-                  stroke={clusterStroke(c)}
-                  strokeWidth={selectedClusterId === c.id ? 1.6 : 0.8}
-                  opacity={
-                    c.zone === "yellow" ||
-                    c.zone === "city" ||
-                    c.zone === "caerleon" ||
-                    c.zone === "starter"
-                      ? 0.95
-                      : 0.85
-                  }
+                <rect
+                  x={-half}
+                  y={-half}
+                  width={s}
+                  height={s}
+                  rx={c.isCity ? 2 : 1.5}
+                  ry={c.isCity ? 2 : 1.5}
+                  fill={tileFill(c)}
+                  stroke={tileStroke(c)}
+                  strokeWidth={tileStrokeWidth(c)}
+                  filter="url(#tile-shadow)"
                 />
-                {/* marcadores como pequenos pontos coloridos em volta */}
-                {markers.slice(0, 8).map((m, i) => {
-                  const cat = categoryBySlug[m.category_slug];
-                  const angle = (i / 8) * Math.PI * 2;
-                  const dist = r + 2.2;
-                  return (
+                {/* indicador de zona PvP no canto superior-esquerdo */}
+                <rect
+                  x={-half + 0.6}
+                  y={-half + 0.6}
+                  width={2.2}
+                  height={2.2}
+                  rx={0.5}
+                  fill={ZONE_FILL[c.zone] ?? "#52525b"}
+                  opacity={0.95}
+                />
+                {/* contagem de marcadores no canto superior-direito */}
+                {markers.length > 0 && (
+                  <g transform={`translate(${half - 2.5} ${-half + 1.7})`}>
                     <circle
-                      key={m.id}
-                      cx={Math.cos(angle) * dist}
-                      cy={Math.sin(angle) * dist}
-                      r={1.4}
-                      fill={cat?.color ?? "#fff"}
+                      r={1.6}
+                      fill="#fbbf24"
                       stroke="#000"
-                      strokeWidth={0.25}
+                      strokeWidth={0.3}
                     />
-                  );
-                })}
-                {markers.length > 8 && (
-                  <text
-                    y={r + 5}
-                    textAnchor="middle"
-                    fontSize={2.4}
-                    fill="#fafafa"
-                    style={{ pointerEvents: "none" }}
-                  >
-                    +{markers.length - 8}
-                  </text>
+                    <text
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fontSize={2.2}
+                      fontWeight="700"
+                      fill="#000"
+                      style={{ pointerEvents: "none" }}
+                    >
+                      {markers.length > 9 ? "9+" : markers.length}
+                    </text>
+                  </g>
                 )}
-                {(c.isCity || hovered === c.id || selectedClusterId === c.id) && (
+                {/* Pontinhos das categorias dos marcadores na base */}
+                {markers.length > 0 && (
+                  <g transform={`translate(${-half + 1} ${half - 1.6})`}>
+                    {markers.slice(0, 6).map((m, i) => {
+                      const cat = categoryBySlug[m.category_slug];
+                      return (
+                        <rect
+                          key={m.id}
+                          x={i * 1.6}
+                          width={1.2}
+                          height={1.2}
+                          rx={0.2}
+                          fill={cat?.color ?? "#fff"}
+                          stroke="#000"
+                          strokeWidth={0.15}
+                        />
+                      );
+                    })}
+                  </g>
+                )}
+                {/* Nome */}
+                {(showAllLabels ||
+                  c.isCity ||
+                  isHov ||
+                  isSel ||
+                  (showLabels && c.tier && c.tier >= 6)) && (
                   <text
-                    y={-r - 1.6}
+                    y={c.isCity ? 0 : 0.5}
                     textAnchor="middle"
-                    fontSize={c.isCity ? 3.2 : 2.6}
+                    dominantBaseline="central"
+                    fontSize={c.isCity ? 3 : 2.4}
+                    fontWeight={c.isCity ? 700 : 500}
                     fill="#fafafa"
                     stroke="#000"
                     strokeWidth={0.4}
@@ -238,17 +319,79 @@ export default function MapCanvas({
                     {c.name}
                   </text>
                 )}
+                {/* Tier abaixo do nome quando há espaço */}
+                {showAllLabels && !c.isCity && c.tier && (
+                  <text
+                    y={3.5}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={1.8}
+                    fill="#fafafa"
+                    stroke="#000"
+                    strokeWidth={0.3}
+                    paintOrder="stroke"
+                    opacity={0.7}
+                    style={{ pointerEvents: "none" }}
+                  >
+                    T{c.tier}
+                  </text>
+                )}
               </g>
             );
           })}
         </g>
       </svg>
-      <div className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-black/60 px-2 py-1 text-xs text-zinc-300 backdrop-blur-sm">
+
+      <div className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-black/70 px-2 py-1 text-xs text-zinc-300 backdrop-blur-sm">
         {worldMap.clusters.length} zonas · {worldMap.edges.length} conexões ·
         zoom {(scale * 10).toFixed(0)}%
       </div>
-      <div className="pointer-events-none absolute bottom-3 right-3 rounded-md bg-black/60 px-2 py-1 text-xs text-zinc-400 backdrop-blur-sm">
+      <div className="pointer-events-none absolute bottom-3 right-3 rounded-md bg-black/70 px-2 py-1 text-xs text-zinc-400 backdrop-blur-sm">
         Arraste para mover · scroll para zoom
+      </div>
+      <Legend />
+    </div>
+  );
+}
+
+function Legend() {
+  const items = [
+    { color: "#3f4a2e", label: "Pântano", zone: "Thetford" },
+    { color: "#2f5a3a", label: "Floresta", zone: "Lymhurst" },
+    { color: "#8a6a3a", label: "Estepe", zone: "Bridgewatch" },
+    { color: "#4a5a6a", label: "Highland", zone: "Martlock" },
+    { color: "#6a6f7a", label: "Montanha", zone: "Fort Sterling" },
+    { color: "#3a1f4a", label: "Caerleon", zone: "Black Market" },
+  ];
+  return (
+    <div className="pointer-events-none absolute right-3 top-3 rounded-md border border-zinc-800 bg-black/75 p-2 text-[10px] text-zinc-300 backdrop-blur-sm">
+      <div className="mb-1 font-semibold text-zinc-400">Biomas</div>
+      <div className="space-y-0.5">
+        {items.map((i) => (
+          <div key={i.label} className="flex items-center gap-1.5">
+            <span
+              className="h-2.5 w-2.5 rounded-sm border border-black/40"
+              style={{ backgroundColor: i.color }}
+            />
+            <span className="text-zinc-200">{i.label}</span>
+            <span className="text-zinc-500">· {i.zone}</span>
+          </div>
+        ))}
+      </div>
+      <div className="mt-2 mb-1 font-semibold text-zinc-400">Segurança</div>
+      <div className="flex flex-wrap gap-2">
+        <span className="flex items-center gap-1">
+          <span className="h-2 w-2 rounded-sm bg-amber-400" />
+          amarelo
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="h-2 w-2 rounded-sm bg-red-600" />
+          vermelho
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="h-2 w-2 rounded-sm bg-blue-500" />
+          azul
+        </span>
       </div>
     </div>
   );
